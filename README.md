@@ -26,4 +26,3 @@ python wsgi.py                   # API sur http://localhost:8000
 | POST | /tasks/import | Import YAML d'une liste de titres |
 # vincitasks
 test
-test2
