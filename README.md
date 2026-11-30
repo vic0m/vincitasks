@@ -25,3 +25,4 @@ python wsgi.py                   # API sur http://localhost:8000
 | GET | /tasks/search?q= | Recherche par titre |
 | POST | /tasks/import | Import YAML d'une liste de titres |
 # vincitasks
+test
