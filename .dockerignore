@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+tests
+*.db
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+docs
+scripts
+RAPPORT.md
+Dockerfile*
