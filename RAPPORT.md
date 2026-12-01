@@ -120,6 +120,179 @@ La PR #8 a ensuite été fermée sans fusion.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
+Objectif : chaque fusion dans `main` produit une image Docker versionnée, déployée automatiquement en recette, puis en production après approbation, avec une procédure de retour arrière éprouvée.
+
+Chaîne mise en place :
+
+```
+push main / tag v*.*.*
+      │
+      ▼
+[Build & push image] ──► ghcr.io/vic0m/vincitasks (tags sha-xxxxxxx + 1.x.y)
+      │  sorties : version + image@sha256:…
+      ▼
+[Déploiement recette] ── déploiement par digest + test de fumée
+      │
+      ▼
+[Déploiement production] ── ⏸ approbation du binôme ── digest + test de fumée + résumé
+      │  (tags uniquement)
+      ▼
+[Release GitHub] ── notes de version générées
+```
+
+### 1. Dockerfile (étape 1)
+
+| Exigence | Mise en œuvre | Intérêt |
+|---|---|---|
+| Multi-stage | Étape `build` qui installe les dépendances dans `/install`, l'image finale fait seulement `COPY --from=build /install /usr/local` | Les outils d'installation et les caches pip ne sont pas dans l'image livrée : image plus petite, surface d'attaque réduite. |
+| Image `python:3.12-slim` | `FROM python:3.12-slim` (dans les deux étapes) | Debian allégée : ≈ 8 fois plus petite que l'image complète (voir ci-dessous). |
+| Utilisateur non root | `useradd --uid 10001` puis `USER 10001` | Une compromission de l'application ne donne pas les droits root dans le conteneur. |
+| gunicorn sur le port 8000 | `CMD ["gunicorn", "-b", "0.0.0.0:8000", "wsgi:app"]` | Serveur WSGI de production à la place du serveur de développement de Flask. |
+| `APP_VERSION` | `ARG APP_VERSION` recopié dans `ENV APP_VERSION` | La version est injectée au build par le pipeline et renvoyée par `/health`, ce qui permet au test de fumée de vérifier la version déployée. |
+| Base SQLite dans `/tmp` | `ENV VINCITASKS_DB=/tmp/vincitasks.db` | L'utilisateur non root n'a pas le droit d'écrire dans `/app`. |
+| HEALTHCHECK | appel de `/health` en Python (curl n'existe pas dans l'image slim) | Docker sait si l'application est vivante (`healthy` / `unhealthy`). |
+| Cache des couches | `COPY requirements.txt` + `pip install` **avant** `COPY app`, et `ARG APP_VERSION` placé tard | Une modification du code ou de la version ne réinstalle pas les dépendances. |
+
+Le `.dockerignore` exclut `.git`, `.github`, `.venv`, `tests`, `*.db`, les caches, `docs`, `scripts` et `RAPPORT.md` : le contexte de build est plus léger, et aucun fichier inutile ou sensible n'entre dans l'image.
+
+### 2. Test local et tailles d'images (étape 2)
+
+`/health` renvoie `{"status":"ok","version":"0.0.1-local"}`, et `docker exec vt id` affiche `uid=10001(appuser)`. Après 30 s, `docker ps` affiche le conteneur `(healthy)`.
+
+![Health et utilisateur non root](docs/captures/jour2-etape2-health-uid.png)
+
+| Image | Base | Taille |
+|---|---|---|
+| `vincitasks:local` | `python:3.12-slim` | **196 Mo** |
+| `vincitasks:full` | `python:3.12` | **1,62 Go** |
+
+L'image slim est **≈ 8 fois plus petite**. Concrètement : téléchargement et déploiement plus rapides (donc un retour arrière plus rapide), moins de stockage dans le registre, et surtout beaucoup moins de paquets système, donc moins de vulnérabilités potentielles (compilateurs, outils réseau, bibliothèques inutiles à l'exécution).
+
+![Comparaison des tailles](docs/captures/jour2-etape2-tailles-images.png)
+
+### 3. Publication de l'image sur GHCR (étape 3)
+
+Workflow `.github/workflows/cd.yml`, déclenché sur `push` dans `main` et sur les tags `v*.*.*`. Job `image` :
+
+- `docker/setup-buildx-action@v3`, puis connexion à `ghcr.io` avec `secrets.GITHUB_TOKEN` (jeton éphémère généré par GitHub pour chaque run, **aucun secret en clair**) ;
+- `docker/metadata-action@v5` qui calcule les tags `type=sha` (`sha-xxxxxxx`) et `type=semver,pattern={{version}}` (`1.0.0`) ;
+- `docker/build-push-action@v6` avec `APP_VERSION=${{ steps.meta.outputs.version }}` en build-arg ;
+- cache de build `cache-from: type=gha` / `cache-to: type=gha,mode=max` : les couches sont conservées entre les runs.
+
+![Tags de l'image sur GHCR](docs/captures/jour2-etape4-package-tags.png)
+
+### 4. Permissions minimales par job
+
+`permissions: {}` au niveau du workflow : aucun droit par défaut. Chaque job reçoit uniquement ce dont il a besoin.
+
+| Job | Permissions | Justification |
+|---|---|---|
+| `image` | `contents: read`, `packages: write` | Lire le code et publier l'image. |
+| `deploy-recette`, `deploy-production`, `rollback` | `contents: read`, `packages: read` | Récupérer les scripts et **lire** l'image : ces jobs ne peuvent pas publier ni modifier une image. |
+| `release` | `contents: write` | Créer la release GitHub. C'est le seul job qui peut écrire dans le dépôt. |
+
+Les valeurs dynamiques (image, version, auteur) passent par des variables `env:` et non par `${{ }}` directement dans les `run:`, ce qui évite les injections de commande.
+
+### 5. Première version : tag et digest (étape 4)
+
+Le tag `v1.0.0` a produit l'image `ghcr.io/vic0m/vincitasks:1.0.0`, de digest :
+
+```
+ghcr.io/vic0m/vincitasks@sha256:4644b9520f363618be0045ed7e141af3db3aafc0e78ccc97df21349259da88c6
+```
+
+![Digest de l'image 1.0.0](docs/captures/jour2-etape4-digest.png)
+
+**Tag ou digest ?** Un tag (`1.0.0`) est une étiquette lisible mais **mutable** : on peut la déplacer vers une autre image, volontairement ou par erreur. Un digest (`sha256:…`) est l'empreinte cryptographique du contenu de l'image : il est **immuable**, et déployer par digest garantit d'exécuter exactement l'image qui a été construite et testée.
+
+### 6. Environnements recette et production (étape 5)
+
+| Environnement | Règles de protection |
+|---|---|
+| `recette` | Aucun reviewer. Déploiement autorisé uniquement depuis `main` et les tags `v*`. |
+| `production` | **Required reviewers** : @lucascoulombel95100-hue, @LeBunnysh. **Prevent self-review** activé : la personne qui déclenche le déploiement ne peut pas l'approuver. Déploiement autorisé uniquement depuis `main` et les tags `v*`. |
+
+Une branche de fonctionnalité ne peut donc jamais déployer, même en recette, et aucun déploiement en production n'a lieu sans un second regard humain.
+
+![Environnement production](docs/captures/jour2-etape5-env-production.png)
+
+### 7. Déploiement par digest et test de fumée (étapes 6-7)
+
+- Le job `image` expose deux sorties : `version` et `image` = `ghcr.io/vic0m/vincitasks@sha256:…` (référence immuable construite à partir de la sortie `digest` de build-push-action).
+- `deploy-recette` (`needs: image`, `environment: recette`) et `deploy-production` (`needs: [image, deploy-recette]`, `environment: production`) déploient **la même image par digest** : « construite une fois, déployée partout ».
+- `scripts/smoke-test.sh` interroge `/health` jusqu'à 20 fois et **vérifie que la version renvoyée est celle attendue**. Le déploiement échoue si une autre version répond.
+- `.gitattributes` (`*.sh text eol=lf`) empêche Windows d'enregistrer les scripts en CRLF, ce qui ferait échouer bash sur le runner Linux.
+- La production écrit un résumé dans `$GITHUB_STEP_SUMMARY` (image, version, commit, auteur) : chaque déploiement est traçable.
+
+Après la fusion dans `main`, l'image et la recette sont passées automatiquement, puis la production s'est mise en attente d'approbation :
+
+![Attente d'approbation](docs/captures/jour2-etape7-attente-approbation.png)
+
+Après l'approbation du binôme :
+
+![Résumé du déploiement](docs/captures/jour2-etape7-resume-deploiement.png)
+
+### 8. Release automatique v1.1.0 (étape 8)
+
+Le job `release` s'exécute uniquement sur les tags (`if: startsWith(github.ref, 'refs/tags/v')`), **après** une production réussie, avec la seule permission `contents: write`. Il lance `gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag`. Les releases v1.0.0 et v1.1.0 ont été créées automatiquement.
+
+![Release v1.1.0](docs/captures/jour2-etape8-release-v1.1.0.png)
+
+**Pourquoi v1.1.0 est un incrément mineur.** Selon SemVer (MAJEUR.MINEUR.CORRECTIF), on incrémente le **mineur** quand on ajoute une fonctionnalité **rétrocompatible**. Le champ `priority` est optionnel, avec la valeur par défaut `normale` : les clients existants de l'API continuent de fonctionner sans modification. Un changement cassant (champ rendu obligatoire, route supprimée) aurait imposé une 2.0.0, et une simple correction de bug une 1.0.1.
+
+> Remarque : dans notre dépôt, le champ priorité a été fusionné au Jour 1, avant la conteneurisation. Les tags v1.0.0 et v1.1.0 pointent donc sur le même commit, et les notes de v1.1.0 sont presque vides. Les deux images restent distinctes (`APP_VERSION` = 1.0.0 ou 1.1.0), ce qui a permis de vérifier le retour arrière par la version renvoyée par `/health`.
+
+### 9. Workflow de retour arrière (étape 9)
+
+`.github/workflows/rollback.yml` :
+
+- déclenché à la main (`workflow_dispatch`) avec une entrée **obligatoire** `version` ;
+- exécuté dans l'environnement `production`, donc **soumis à la même approbation** qu'un déploiement ;
+- tire `ghcr.io/vic0m/vincitasks:<version>`, avec un **échec explicite** si l'image n'existe pas ;
+- convertit le tag en digest (`RepoDigests`) avant de déployer, puis lance le test de fumée avec la version demandée et écrit un résumé.
+
+Aucune reconstruction n'a lieu : on redéploie une image déjà construite et déjà testée.
+
+Vérification de l'échec explicite avec une version inexistante (`9.9.9`) :
+
+```
+##[error]L'image ghcr.io/vic0m/vincitasks:9.9.9 n'existe pas : retour arrière impossible
+```
+
+![Rollback vers une version inexistante](docs/captures/jour2-etape10-rollback-version-inexistante.png)
+
+### 10. Exercice d'incident : retour de 1.1.0 à 1.0.0 (étape 10)
+
+| Moment | Heure |
+|---|---|
+| Décision de revenir à la 1.0.0 | **11:56:28** |
+| Lancement du workflow « Rollback production » | 11:56:35 |
+| Approbation par @LeBunnysh, démarrage du job | 11:58:35 |
+| Image 1.0.0 tirée et déployée par digest | 11:58:48 |
+| **Test de fumée réussi** (version `1.0.0` confirmée) | **11:58:50** |
+
+**Temps de restauration mesuré : 2 min 22 s.**
+
+![Rollback en attente d'approbation](docs/captures/jour2-etape10-rollback-attente.png)
+![Résumé du retour arrière](docs/captures/jour2-etape10-rollback-resume.png)
+
+**Analyse.** Sur 2 min 22 s :
+- ≈ **2 min 00 (85 %)** d'attente de l'approbation humaine ;
+- ≈ **15 s** de travail technique (préparation du runner, checkout, connexion, tirage de l'image, déploiement, test de fumée) ;
+- ≈ 7 s entre la décision et le lancement.
+
+Le goulot d'étranglement n'est pas technique, il est **organisationnel**. La partie technique est déjà rapide parce qu'on ne reconstruit rien et que l'image slim est légère.
+
+**Deux idées pour réduire ce temps :**
+1. **Réduire l'attente d'approbation**, qui représente 85 % du temps : une astreinte avec plusieurs approbateurs disponibles (déjà deux reviewers possibles), des notifications en temps réel (Slack, mobile), voire une procédure d'urgence où un retour arrière vers une version **déjà validée en production** est pré-autorisé, avec une revue a posteriori.
+2. **Automatiser la détection et le déclenchement** : un rollback automatique dès qu'une sonde ou la supervision (taux d'erreur, `/health`) détecte une anomalie après un déploiement, ou un déploiement *blue/green* où l'ancienne version reste en marche et où le retour arrière se réduit à rebasculer le trafic, en quelques secondes et sans tirer d'image.
+
+### 11. Difficultés rencontrées
+
+- **Fichiers fusionnés dans la mauvaise PR.** Un `git add .` a ajouté tous les fichiers du Jour 2 (Dockerfile, workflows, scripts) dans la PR #10, prévue uniquement pour le `CODEOWNERS`. Le livrable est complet, mais l'historique est moins lisible et la revue a porté sur une PR plus large que son titre. Leçon : faire des `git add <fichier>` ciblés et relire `git status` avant chaque commit.
+- **`CODEOWNERS` et workflows.** Le dossier `.github/workflows/` n'était attribué qu'à l'auteur des PR, qui ne peut pas approuver son propre travail. Le binôme a été ajouté comme code owner des workflows avant de les modifier.
+- **Prevent self-review.** La personne qui déclenche le déploiement (fusion ou tag) ne peut pas l'approuver : il faut organiser qui fusionne et qui approuve.
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
