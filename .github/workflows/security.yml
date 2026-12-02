@@ -48,7 +48,8 @@ jobs:
         with:
           persist-credentials: false
       # Sans --error, Semgrep rend le code 0 même avec des résultats : le job produit un rapport
-      - run: semgrep scan --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif
+      # .semgrep/ : règles maison (ex. interdiction de debug=True, faux négatif de Bandit)
+      - run: semgrep scan --config p/python --config p/owasp-top-ten --config .semgrep/ --sarif --output semgrep.sarif
       - uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
         # Les PR de Dependabot reçoivent un jeton en lecture seule : l'envoi y échouerait
         if: always() && github.actor != 'dependabot[bot]'
@@ -99,6 +100,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true # R3 : seulement les failles qui ont un correctif
           exit-code: "1"
+          trivyignores: .trivyignore # dérogations datées (R8)
 
   # ----------------------------------------------- Image + SBOM (bloquant)
   image:
@@ -119,6 +121,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          trivyignores: .trivyignore
       # R6 : inventaire des composants (SBOM), produit même si le scan a échoué
       - name: SBOM CycloneDX
         if: ${{ !cancelled() }}
