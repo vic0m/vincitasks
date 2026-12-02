@@ -549,7 +549,24 @@ Le pipeline **applique désormais automatiquement** la PSSI, et c'est précisém
 
 ### 12. Difficultés rencontrées (partie B)
 
-- **Ordre des opérations.** Une fois les quatre checks requis, **toute** PR est bloquée, y compris une PR qui ne modifie que la documentation, puisque Bandit, SCA et Image échouent sur le code de `main`. La PR de ce rapport ne pourra donc être fusionnée qu'avec, ou après, les corrections de la partie C. En entreprise, on introduirait un nouveau contrôle bloquant en deux temps : d'abord en mode rapport, le temps de corriger l'existant, puis en mode bloquant.
+- **Ordre des opérations.** Une fois les quatre checks requis, **toute** PR est bloquée, y compris une PR qui ne modifie que la documentation, puisque Bandit, SCA et Image échouent sur le code de `main`. La PR de ce rapport (#31) n'a donc pu être fusionnée qu'après les corrections de la section 13. En entreprise, on introduirait un nouveau contrôle bloquant en deux temps : d'abord en mode rapport, le temps de corriger l'existant, puis en mode bloquant.
 - **Résultats divergents entre outils** (pip-audit et Trivy, Bandit et Semgrep) : il a fallu comprendre les bases de données et les seuils de chacun avant de conclure.
+
+### 13. Correction des failles (PR #32)
+
+Pour débloquer `main` sans contourner les contrôles (la liste de contournement reste vide), toutes les anomalies bloquantes ont été corrigées dans une PR dédiée, soumise aux mêmes checks et à la même revue :
+
+| Problème | Correction | Test de non-régression |
+|---|---|---|
+| Injection SQL, `routes.py:69` (Bandit B608, Semgrep `tainted-sql-string`) | Requête paramétrée : `WHERE title LIKE ?` avec `f"%{q}%"` en paramètre. La saisie est traitée comme une donnée, jamais comme du SQL. | `test_search_injection_sql` : `?q=' OR '1'='1` renvoie une liste vide au lieu de toutes les tâches |
+| `yaml.load`, `routes.py:77` (Bandit B506, Semgrep `avoid-pyyaml-load`) | `yaml.safe_load`, qui ne construit que des types simples. Un YAML invalide ou qui n'est pas une liste renvoie une erreur 400. | `test_import_yaml_refuse_objet_python` : la balise `!!python/object/apply:os.system` est refusée (400). `test_import_yaml` : un import normal fonctionne. |
+| `wsgi.py:6`, `0.0.0.0` et `debug=True` (Bandit B104, Semgrep, faux négatif B201) | Le serveur de développement écoute sur `127.0.0.1`, sans le débogueur Werkzeug. La production utilise gunicorn (Dockerfile), qui n'est pas concerné. | – |
+| 14 vulnérabilités pip-audit | Flask 3.0.3 → **3.1.3**, Werkzeug 3.0.3 → **3.1.9**, Jinja2 3.1.4 → **3.1.6**, requests 2.31.0 → **2.34.2** | Les 12 tests passent avec les nouvelles versions |
+| CVE-2026-124851, `libzstd1` (Trivy image, HIGH) | `apt-get upgrade` dans l'étape finale du Dockerfile : on applique les correctifs Debian publiés après la construction de l'image `python:3.12-slim`, puis on nettoie le cache apt. | Scan Trivy local : 0 vulnérabilité HIGH ou CRITICAL |
+| `dependabot-missing-cooldown` ×3 (Semgrep) | `cooldown: default-days: 5` : Dependabot attend 5 jours avant de proposer une nouvelle version, le temps qu'une version piégée soit détectée et retirée. | – |
+
+**Résultat :** sur la PR #32, les **9 checks sont verts** (lint, 2 tests, gitleaks, Semgrep, Bandit, pip-audit + Trivy, Trivy image + SBOM). Après fusion, les alertes Semgrep sont fermées automatiquement dans Code scanning, et `main` est de nouveau conforme aux règles R1, R3, R4 et R5.
+
+**Limite :** `apt-get upgrade` rend la construction moins reproductible, puisque deux constructions à des dates différentes peuvent installer des versions différentes. L'alternative propre est de reconstruire sur une image de base plus récente, épinglée par digest. Dependabot (écosystème `docker`) proposera ces mises à jour chaque semaine.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
