@@ -3,3 +3,7 @@
 
 # STORAGE_SECRET_ACCESS_KEY (app/config.py) - révoquée le 2026-12-02, remplacée par une variable d'environnement
 4f3377afca7c5e9459b486e1aac79d4cb94cd302:app/config.py:generic-api-key:10
+
+# STORAGE_ACCESS_KEY_ID (app/config.py) - identifiant de la même paire de clés, révoqué le 2026-12-02
+# Détecté par gitleaks 8.24 (version de l'action CI) mais pas par gitleaks 8.30 (poste local)
+4f3377afca7c5e9459b486e1aac79d4cb94cd302:app/config.py:aws-access-token:9
