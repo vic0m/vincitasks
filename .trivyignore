@@ -1,0 +1,27 @@
+# .trivyignore – Dérogations aux scans Trivy (PSSI R8)
+#
+# Règles d'usage :
+#  - une ligne = un identifiant de vulnérabilité, avec une date d'expiration (exp:AAAA-MM-JJ)
+#    au plus 30 jours après la validation : à expiration, Trivy signale de nouveau la faille
+#    et le pipeline redevient bloquant, sans action manuelle ;
+#  - chaque entrée est précédée de : composant, justification, mesure compensatoire,
+#    validé par (RSSI), date de validation ;
+#  - toute entrée est ajoutée par PR, revue par un code owner (R2).
+#
+# État au 2026-12-02 : AUCUNE vulnérabilité réelle n'est ignorée. Le scan de l'image et
+# celui des dépendances ne remontent aucune faille HIGH ou CRITICAL corrigeable.
+#
+# ---------------------------------------------------------------------------------------
+# EXCEPTION FICTIVE, donnée uniquement pour démontrer le format (identifiant inexistant)
+# ---------------------------------------------------------------------------------------
+# Identifiant   : CVE-0000-00001 (fictif)
+# Composant     : libexemple 1.2.3 (paquet Debian de l'image python:3.12-slim)
+# Sévérité      : HIGH
+# Justification : correctif publié en amont mais pas encore disponible dans Debian 13 ;
+#                 la fonction vulnérable (décompression d'archives) n'est jamais appelée
+#                 par VinciTasks.
+# Compensation  : scan hebdomadaire (security.yml, lundi 6 h) ; Dependabot (docker)
+#                 proposera l'image corrigée dès sa publication.
+# Validé par    : RSSI VinciTasks (fictif), le 2026-12-02
+# Expiration    : 2027-01-01 (30 jours, règle R8)
+CVE-0000-00001 exp:2027-01-01

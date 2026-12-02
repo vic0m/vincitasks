@@ -1,0 +1,14 @@
+rules:
+  - id: vincitasks-flask-debug-interdit
+    languages: [python]
+    severity: ERROR
+    message: >-
+      debug=True active le débogueur Werkzeug, qui permet d'exécuter du code Python
+      depuis le navigateur. Interdit dans tout le dépôt (PSSI R4).
+    metadata:
+      cwe: "CWE-489: Active Debug Code"
+      category: security
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: $APP.debug = True
+      - pattern: $APP.config["DEBUG"] = True
