@@ -1,5 +1,5 @@
 # ---------- Étape 1 : build (installation des dépendances) ----------
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 WORKDIR /app
 # On copie d'abord requirements.txt seul : tant qu'il ne change pas,
 # Docker réutilise la couche des dépendances (cache des couches).
@@ -7,7 +7,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ---------- Étape 2 : image finale ----------
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Utilisateur non root (UID 10001)
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser
