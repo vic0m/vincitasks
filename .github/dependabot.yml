@@ -5,10 +5,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Attendre quelques jours avant de proposer une nouvelle version : une version
+    # Attendre 7 jours (valeur recommandée) avant de proposer une nouvelle version : une version
     # piégée (paquet compromis) est en général détectée et retirée dans ce délai
     cooldown:
-      default-days: 5
+      default-days: 7
     commit-message:
       prefix: "chore(deps)"
 
@@ -18,7 +18,7 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 5
+      default-days: 7
     commit-message:
       prefix: "ci(deps)"
 
@@ -28,6 +28,6 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 5
+      default-days: 7
     commit-message:
       prefix: "chore(deps)"
