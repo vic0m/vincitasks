@@ -1,6 +1,6 @@
 # Rapport de TP – CI/CD M1
 
-Nom(s) : <à compléter> — équipe : @vic0m, @lucascoulombel95100-hue, @LeBunnysh
+Nom(s) : Mathis BOULOU — équipe : @vic0m, @lucascoulombel95100-hue, @LeBunnysh
 Dépôt : https://github.com/vic0m/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
@@ -563,9 +563,17 @@ Pour débloquer `main` sans contourner les contrôles (la liste de contournement
 | `wsgi.py:6`, `0.0.0.0` et `debug=True` (Bandit B104, Semgrep, faux négatif B201) | Le serveur de développement écoute sur `127.0.0.1`, sans le débogueur Werkzeug. La production utilise gunicorn (Dockerfile), qui n'est pas concerné. | – |
 | 14 vulnérabilités pip-audit | Flask 3.0.3 → **3.1.3**, Werkzeug 3.0.3 → **3.1.9**, Jinja2 3.1.4 → **3.1.6**, requests 2.31.0 → **2.34.2** | Les 12 tests passent avec les nouvelles versions |
 | CVE-2026-124851, `libzstd1` (Trivy image, HIGH) | `apt-get upgrade` dans l'étape finale du Dockerfile : on applique les correctifs Debian publiés après la construction de l'image `python:3.12-slim`, puis on nettoie le cache apt. | Scan Trivy local : 0 vulnérabilité HIGH ou CRITICAL |
-| `dependabot-missing-cooldown` ×3 (Semgrep) | `cooldown: default-days: 5` : Dependabot attend 5 jours avant de proposer une nouvelle version, le temps qu'une version piégée soit détectée et retirée. | – |
+| `dependabot-missing-cooldown` ×3 (Semgrep) | `cooldown: default-days: 7` : Dependabot attend 7 jours avant de proposer une nouvelle version, le temps qu'une version piégée soit détectée et retirée. Une première tentative à 5 jours a été refusée par Semgrep, qui a commenté la PR : la valeur recommandée est d'au moins 7 jours. | – |
 
-**Résultat :** sur la PR #32, les **9 checks sont verts** (lint, 2 tests, gitleaks, Semgrep, Bandit, pip-audit + Trivy, Trivy image + SBOM). Après fusion, les alertes Semgrep sont fermées automatiquement dans Code scanning, et `main` est de nouveau conforme aux règles R1, R3, R4 et R5.
+**Résultat :** sur la PR #32, les **9 checks sont verts** (lint, 2 tests, gitleaks, Semgrep, Bandit, pip-audit + Trivy, Trivy image + SBOM). Après fusion, le workflow Security est **entièrement vert sur `main`** :
+
+![Security vert sur main après corrections](docs/captures/jour3-etape8-security-vert.jpg)
+
+Les 6 alertes Semgrep sont fermées automatiquement (« closed as fixed ») dans Code scanning, et il ne reste aucune alerte ouverte. `main` est de nouveau conforme aux règles R1, R3, R4 et R5.
+
+![Alertes Code scanning corrigées](docs/captures/jour3-etape8-alertes-corrigees.jpg)
+
+> Remarque de processus : le commit qui a porté le délai à 7 jours a **annulé les approbations** déjà données sur la PR #32 (règle « dismiss stale approvals » du Jour 1), et les 3 commentaires de Semgrep devaient être **résolus** avant la fusion (règle « conversation resolution »). Les binômes ont donc relu et ré-approuvé la version finale : c'est la règle R2 appliquée jusqu'au bout.
 
 **Limite :** `apt-get upgrade` rend la construction moins reproductible, puisque deux constructions à des dates différentes peuvent installer des versions différentes. L'alternative propre est de reconstruire sur une image de base plus récente, épinglée par digest. Dependabot (écosystème `docker`) proposera ces mises à jour chaque semaine.
 
