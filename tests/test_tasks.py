@@ -35,6 +35,26 @@ def test_search(client):
     assert titles == ["Configurer la CI"]
 
 
+def test_search_injection_sql(client):
+    """Une injection classique ne doit ni planter ni renvoyer toutes les tâches."""
+    client.post("/tasks", json={"title": "Tâche secrète"})
+    resp = client.get("/tasks/search?q=' OR '1'='1")
+    assert resp.status_code == 200
+    assert resp.get_json() == []
+
+
+def test_import_yaml(client):
+    resp = client.post("/tasks/import", data="- Lire le TP\n- Corriger les failles\n")
+    assert resp.status_code == 201
+    assert resp.get_json()["imported"] == 2
+
+
+def test_import_yaml_refuse_objet_python(client):
+    """safe_load refuse les balises Python : pas d'exécution de code à l'import."""
+    charge = "!!python/object/apply:os.system ['echo pirate']"
+    assert client.post("/tasks/import", data=charge).status_code == 400
+
+
 def test_priorite_par_defaut(client):
     resp = client.post("/tasks", json={"title": "Sans priorité"})
     assert resp.status_code == 201
