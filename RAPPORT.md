@@ -456,4 +456,100 @@ Les PR Dependabot passent par les mêmes contrôles que les PR humaines : CI, gi
 - **Résultat différent selon la version de gitleaks.** Le scan local (8.30) ne trouvait qu'un secret, le scan CI (8.24) en a trouvé un second. Il a fallu une seconde PR (#27) pour compléter `.gitleaksignore`.
 - **`.gitleaksignore` renommé** pendant l'inventaire (pour voir les secrets masqués) et oublié sous le nom `.gitleaksignore.bak`. Il a été remis en place avant le commit.
 
+### Partie B – Pipeline de sécurité
+
+### 9. Workflow `security.yml` complété (étape 7)
+
+**Déclencheurs :** push sur `main`, pull_request vers `main`, `schedule` hebdomadaire (`cron: "0 6 * * 1"`, le lundi à 6 h UTC) et `workflow_dispatch`. Le scan planifié détecte les **nouvelles** CVE publiées sur un code qui, lui, n'a pas changé.
+
+Les 5 jobs tournent **en parallèle**, sans `needs`, pour que chacun donne son verdict même si un autre échoue :
+
+| Job (nom du check) | Outil | Configuration | Bloquant ? | Règle PSSI |
+|---|---|---|---|---|
+| `secrets` – Secrets (gitleaks) | gitleaks | Partie A, tout l'historique (`fetch-depth: 0`) | Oui | R1 |
+| `sast` – SAST (Semgrep) | Semgrep (conteneur `semgrep/semgrep`) | `semgrep scan --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif`, puis `github/codeql-action/upload-sarif` (permission `security-events: write`) | Non (rapport dans Code scanning) | R4 |
+| `bandit` – SAST (Bandit) | Bandit | `bandit -r app wsgi.py --severity-level medium` | Oui | R4 (moyenne et plus = bloquant) |
+| `sca` – SCA (pip-audit + Trivy) | pip-audit et Trivy | `pip-audit -r requirements.txt`, puis `trivy-action` avec `scan-type: fs`, `severity: HIGH,CRITICAL`, `ignore-unfixed: true`, `exit-code: "1"` | Oui | R3 |
+| `image` – Image (Trivy + SBOM) | Trivy | `docker build`, scan de l'image (mêmes seuils), SBOM `format: cyclonedx` archivé avec `upload-artifact` (`retention-days: 90`) | Oui | R5, R6, R10 |
+
+**Choix de mise en œuvre :**
+- **Moindre privilège (R7) :** `permissions: {}` au niveau du workflow. Chaque job n'a que `contents: read`, sauf `sast` (`security-events: write`) et `secrets` (`pull-requests: write`). Toutes les actions sont épinglées par SHA, y compris `trivy-action` et `codeql-action`, et chaque checkout a `persist-credentials: false`.
+- **`if: ${{ !cancelled() }}`** sur le second outil du job `sca` et sur la génération du SBOM : si pip-audit ou le scan d'image échoue, on obtient quand même le rapport Trivy et le SBOM. Le job reste rouge, mais aucune preuve n'est perdue.
+- **Semgrep non bloquant :** sans l'option `--error`, Semgrep rend le code 0 même avec des résultats. Ses alertes vont dans **Security › Code scanning**, où elles sont suivies (ouvertes, corrigées, rejetées avec justification). Le blocage SAST est assuré par Bandit.
+- **Dépôt SARIF ignoré pour Dependabot :** ses PR reçoivent un jeton en lecture seule, l'envoi du SARIF y échouerait systématiquement.
+
+### 10. Contrôles obligatoires et résultats sur le code actuel (étape 8)
+
+Les quatre checks `Secrets (gitleaks)`, `SAST (Bandit)`, `SCA (pip-audit + Trivy)` et `Image (Trivy + SBOM)` ont été ajoutés aux **status checks requis** du ruleset `protection-main`, en plus du lint et des tests. La liste de contournement reste vide.
+
+![Checks requis du ruleset](docs/captures/jour3-etape8-checks-requis.jpg)
+
+**Lancement sur le code actuel** (fusion de la PR #30, commit `01118d6`) : le workflow **échoue**, comme attendu. Secrets et Semgrep sont verts, Bandit, SCA et Image sont rouges.
+
+![Run Security en échec sur main](docs/captures/jour3-etape8-run-echec.jpg)
+
+**Problèmes détectés :**
+
+| Outil | Règle ou CVE | Fichier / composant | Sévérité |
+|---|---|---|---|
+| Bandit | B608 `hardcoded_sql_expressions` (injection SQL) | `app/routes.py:69` | Moyenne (confiance faible) |
+| Bandit | B506 `yaml_load` (désérialisation non sûre) | `app/routes.py:77` | Moyenne (confiance haute) |
+| Bandit | B104 `hardcoded_bind_all_interfaces` | `wsgi.py:6` | Moyenne (confiance moyenne) |
+| Semgrep | `python.flask.security.injection.tainted-sql-string` | `app/routes.py:69` | Error |
+| Semgrep | `python.lang.security.deserialization.avoid-pyyaml-load` | `app/routes.py:77` | Error |
+| Semgrep | `python.flask.security.audit.app-run-param-config.avoid_app_run_with_bad_host` | `wsgi.py:6` | Warning |
+| Semgrep | `package_managers.dependabot.dependabot-missing-cooldown` (×3) | `.github/dependabot.yml:4`, `:12`, `:20` | Warning |
+| pip-audit | PYSEC-2026-2151 | `flask` 3.0.3 (corrigé en 3.1.3) | Non fournie par pip-audit |
+| pip-audit | PYSEC-2026-1860, -2044, -2045, -2046, -2320, -3417, -4312 | `werkzeug` 3.0.3 (tout corrigé en 3.1.9) | Non fournie |
+| pip-audit | PYSEC-2026-1471, -1472, -1475 | `jinja2` 3.1.4 (corrigé en 3.1.6) | Non fournie |
+| pip-audit | PYSEC-2026-1872, -1873, -2275 | `requests` 2.31.0 (corrigé en 2.33.0) | Non fournie |
+| Trivy (fs) | aucune vulnérabilité HIGH ou CRITICAL corrigeable | `requirements.txt` | – |
+| Trivy (image) | CVE-2026-124851 (divulgation d'information, tampon non initialisé) | paquet Debian `libzstd1` 1.5.7+dfsg-1 (corrigé en 1.5.7+dfsg-1+deb13u1), image de base `python:3.12-slim` (Debian 13.8) | **HIGH** |
+
+Au total : **3 alertes Bandit, 6 alertes Semgrep, 14 vulnérabilités distinctes** dans 4 dépendances Python (pip-audit en affiche 25 lignes, car certaines apparaissent en double sous plusieurs identifiants), et **1 CVE HIGH** dans l'image.
+
+**Onglet Security › Code scanning :** les 6 alertes Semgrep y sont ouvertes sur `main`, avec leur fichier et leur ligne. Elles restent visibles et suivies tant qu'elles ne sont pas corrigées ou rejetées avec une justification.
+
+![Alertes Code scanning](docs/captures/jour3-etape8-code-scanning.jpg)
+
+Le SBOM CycloneDX est archivé avec le run, 90 jours (R6, R10) :
+
+![SBOM archivé](docs/captures/jour3-etape8-sbom-artefact.jpg)
+
+**Le blocage fonctionne.** Une PR ouverte (ici la mise à jour Dependabot de gunicorn) affiche les nouveaux checks comme **Required**, et la fusion est bloquée :
+
+![PR bloquée par les checks requis](docs/captures/jour3-etape8-pr-bloquee.jpg)
+
+**Analyse :**
+- **Bandit et Semgrep confirment les mêmes trois failles de code**, aux mêmes lignes : injection SQL, `yaml.load` et écoute sur `0.0.0.0`. L'injection SQL est la plus grave, car `q` vient directement de l'URL (`/tasks/search?q=…`) : un attaquant peut lire ou modifier toute la base. `yaml.load` avec `yaml.Loader` permet d'instancier des objets Python arbitraires, ce qui peut aller jusqu'à l'exécution de code à distance, via la route `/tasks/import`.
+- **Faux négatif de Bandit :** `wsgi.py` lance `app.run(…, debug=True)`. Le débogueur Werkzeug permet d'exécuter du code depuis le navigateur. Bandit a une règle pour ça (B201, sévérité haute), mais elle ne se déclenche que si le fichier importe `flask` directement. Ici l'application vient de `create_app()`, donc Bandit ne la voit pas. Semgrep signale bien la ligne, mais pour l'hôte. Ce bloc ne sert qu'en développement, puisque l'image lance gunicorn, mais il doit être corrigé. **Aucun outil seul n'est exhaustif.**
+- **pip-audit et Trivy ne sont pas d'accord :** 14 vulnérabilités pour l'un, 0 pour l'autre sur le même `requirements.txt`. pip-audit interroge la base PyPA/OSV et **bloque quelle que soit la sévérité**. Trivy utilise sa propre base et ne retient que HIGH et CRITICAL avec correctif, ce qui correspond exactement à R3. pip-audit est donc plus strict que la PSSI. C'est acceptable, puisque les correctifs existent tous, mais une dérogation (R8) pourrait être nécessaire si une montée de version était impossible.
+- **La faille de l'image ne vient pas de notre code**, mais de l'image de base. Corriger le code ne suffit pas : il faut reconstruire régulièrement l'image sur une base à jour. Le scan hebdomadaire et les PR Dependabot `docker` servent à ça (R5).
+
+**Pistes de correction pour la partie C :**
+- requête paramétrée (`… WHERE title LIKE ?`, avec `f"%{q}%"` en paramètre) ;
+- `yaml.safe_load` ;
+- `wsgi.py` limité à `127.0.0.1` et sans `debug=True` ;
+- montée de version de Flask, Werkzeug, Jinja2 et requests (les PR Dependabot existent déjà en partie) ;
+- reconstruction de l'image sur une base corrigée ;
+- `cooldown` dans `dependabot.yml`.
+
+### 11. Correspondance avec la PSSI après la partie B
+
+| Règle | État | Preuve |
+|---|---|---|
+| R1 – aucun secret | ✅ | gitleaks requis sur chaque PR, plus le scan hebdomadaire |
+| R3 – pas de vulnérabilité haute ou critique corrigeable | ✅ contrôle en place, ❌ non conforme aujourd'hui | pip-audit et Trivy requis : 14 vulnérabilités Python et 1 CVE HIGH dans l'image bloquent la livraison |
+| R4 – analyse à chaque modification, moyenne et plus bloquante | ✅ contrôle en place, ❌ non conforme aujourd'hui | Bandit requis : 3 anomalies moyennes. Semgrep en complément dans Code scanning. |
+| R5 – image minimale, non root, analysée | ✅ | `python:3.12-slim`, UID 10001 (Jour 2), scan Trivy requis |
+| R6 – SBOM par version | 🟡 partiel | SBOM CycloneDX produit à chaque run. Il reste à le joindre à chaque release (partie C). |
+| R10 – preuves conservées 90 jours | ✅ | SBOM et rapports archivés 90 jours |
+
+Le pipeline **applique désormais automatiquement** la PSSI, et c'est précisément pour ça que `main` est bloquée : plus aucune modification ne peut être fusionnée tant que les failles détectées ne sont pas corrigées.
+
+### 12. Difficultés rencontrées (partie B)
+
+- **Ordre des opérations.** Une fois les quatre checks requis, **toute** PR est bloquée, y compris une PR qui ne modifie que la documentation, puisque Bandit, SCA et Image échouent sur le code de `main`. La PR de ce rapport ne pourra donc être fusionnée qu'avec, ou après, les corrections de la partie C. En entreprise, on introduirait un nouveau contrôle bloquant en deux temps : d'abord en mode rapport, le temps de corriger l'existant, puis en mode bloquant.
+- **Résultats divergents entre outils** (pip-audit et Trivy, Bandit et Semgrep) : il a fallu comprendre les bases de données et les seuils de chacun avant de conclure.
+
 ## Jour 4 – DAST, non-régression, performance du pipeline
