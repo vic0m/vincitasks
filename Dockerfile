@@ -9,6 +9,12 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 # ---------- Étape 2 : image finale ----------
 FROM python:3.12-slim
 
+# Correctifs de sécurité Debian publiés après la construction de l'image de base
+# (ex. CVE-2026-124851 sur libzstd1), puis nettoyage du cache apt pour garder l'image légère
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
+
 # Utilisateur non root (UID 10001)
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser
 
