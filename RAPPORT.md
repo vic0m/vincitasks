@@ -232,6 +232,10 @@ Après l'approbation du binôme :
 
 ![Résumé du déploiement](docs/captures/jour2-etape7-resume-deploiement.png)
 
+**Amélioration (PR #12).** Au premier essai, le test de fumée affichait `curl: (56) Recv failure: Connection reset by peer`. Ce n'était pas un échec : gunicorn n'avait pas fini de démarrer, et le deuxième essai réussissait. Pour lever l'ambiguïté, le script affiche désormais chaque essai (`Essai 1/20 : l'application démarre…`) puis la version confirmée (`OK : version … en ligne (essai 2)`), sans changer son comportement :
+
+![Test de fumée amélioré](docs/captures/jour2-etape7-smoke-test-ameliore.png)
+
 ### 8. Release automatique v1.1.0 (étape 8)
 
 Le job `release` s'exécute uniquement sur les tags (`if: startsWith(github.ref, 'refs/tags/v')`), **après** une production réussie, avec la seule permission `contents: write`. Il lance `gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag`. Les releases v1.0.0 et v1.1.0 ont été créées automatiquement.
@@ -684,5 +688,44 @@ Le fichier `.semgrep/flask-debug.yml` interdit `debug=True` (`app.run(..., debug
 Il **comble le faux négatif de Bandit** (section 10) : Bandit ne signalait pas `debug=True`, parce que `wsgi.py` n'importe pas `flask` directement. Vérification en local : la règle détecte la ligne 6 de l'**ancien** `wsgi.py` et ne signale rien sur le nouveau.
 
 Les deux autres bonus ne sont pas réalisés : CodeQL avec `security-extended`, et la signature de l'image avec cosign en mode sans clé. Cosign répondrait à la limite R5 et R6 sur l'intégrité de l'image livrée.
+
+### 19. Revue finale du Jour 3 (2026-12-02)
+
+**Vérifications automatiques sur `main`** (commit `ee19799`, fusion de la PR #34) :
+
+| Vérification | Résultat |
+|---|---|
+| `pytest` (10 tests fonctionnels et 6 tests de sécurité) | ✅ 16 passed |
+| `ruff check .` | ✅ All checks passed |
+| `bandit -r app wsgi.py --severity-level medium` | ✅ aucune anomalie (et plus aucun B105) |
+| `pip-audit -r requirements.txt` | ✅ No known vulnerabilities found |
+| gitleaks sur tout l'historique (avec `.gitleaksignore`) | ✅ no leaks found |
+| Workflow **Security** sur `main` (5 jobs) | ✅ success |
+| Workflow **CI** sur `main` | ✅ success |
+| Security › Code scanning | ✅ 0 alerte ouverte (6 « closed as fixed ») |
+| Security › Secret scanning | ✅ 0 alerte ouverte |
+| Ruleset `protection-main` | ✅ 7 checks requis, liste de contournement vide |
+| `permissions: {}` au niveau des 4 workflows | ✅ |
+| `persist-credentials: false` | ✅ 11 checkouts sur 11 |
+| Actions épinglées par SHA de commit complet | ✅ toutes, aucune exception |
+| `${{ github.event… }}` dans un `run:` | ✅ aucun : la seule occurrence est dans un `env:` (`cd.yml`) |
+| SBOM CycloneDX archivé | ✅ artefact `sbom-cyclonedx`, expiration au 2027-03-02 (90 jours) |
+
+**Correspondance avec la grille d'évaluation :**
+
+| Critère | Où dans le dépôt | Sections du rapport |
+|---|---|---|
+| Inventaire des secrets et procédure de remédiation (révocation d'abord, historique) | `app/config.py` (historique, commit `4f3377a`) | 1, 2 |
+| Secrets externalisés, gitleaks en CI (historique complet) et en pre-commit | `app/config.py`, `scripts/deploy.sh`, `security.yml` (job `secrets`), `.pre-commit-config.yaml`, `.gitleaksignore` | 3, 4 |
+| Workflows durcis : permissions par job, épinglage SHA, persist-credentials | `.github/workflows/*.yml` | 5 |
+| `security.yml` : SAST avec SARIF, Bandit, SCA, scan d'image, SBOM archivé | `security.yml` (jobs `sast`, `bandit`, `sca`, `image`) | 9 |
+| Contrôles obligatoires sur `main` et liste argumentée des problèmes détectés | ruleset `protection-main` | 10 |
+| Failles corrigées avec tests de non-régression (échec puis succès) | `app/routes.py`, `wsgi.py`, `requirements.txt`, `Dockerfile`, `tests/test_security.py` | 13, 14, 15 |
+| Matrice de conformité PSSI complète, limites identifiées | `.trivyignore`, `RAPPORT.md` | 16, 17 |
+
+**Points d'attention restants :**
+- **Mise en production des corrections.** Aucun déploiement en production n'a abouti depuis la PR #12 (Jour 2). Les CD suivants ont été annulés ou attendent encore l'approbation, parce que plusieurs fusions se sont succédé dans la journée. Tant que le dernier CD n'est pas approuvé par un binôme, la production tourne avec l'ancien code, vulnérable, et sans `SECRET_KEY` : **R3 n'est donc respectée qu'après cette approbation.** C'est la limite de R2 vue sous un autre angle : l'approbation humaine protège la production, mais elle peut aussi retarder un correctif de sécurité. Pour un correctif de sécurité, il faudrait une procédure d'approbation accélérée, avec plusieurs approbateurs disponibles et des notifications (voir l'exercice d'incident du Jour 2).
+- **PR Dependabot ouvertes (11).** Ce sont des montées de version majeure (gunicorn 27, pytest 9, ruff 0.17, actions `checkout` v7, `setup-python` v7, `docker/*`, `gitleaks-action` v3). Elles ne corrigent aucune faille détectée et demandent une revue des changements cassants : elles sont volontairement laissées ouvertes, conformément à la consigne.
+- **Dépréciations annoncées dans les journaux.** « Node.js 20 is deprecated » (actions en v4/v5/v6) et « CodeQL Action v3 will be deprecated in December 2026 ». La consigne impose `upload-sarif@v3`. Les PR Dependabot des actions préparent déjà la migration.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
